@@ -4169,9 +4169,59 @@
                 return div;
             }
 
-            function botReply(userText) {
+            // ===== 大模型接口（DeepSeek，经 Supabase Edge Function 代理） =====
+            const AI_ENDPOINT = 'https://rfntqywvtvvbxwvzmowl.supabase.co/functions/v1/chat';
+            const AI_TOKEN = 'sb_publishable_rPRiFMfry_qY4xfQun4efw_2eiFUg3U';
+            const aiHistory = [];   // 多轮上下文
+            let aiBroken = false;   // 一旦失败过就不再反复尝试，直接用本地库
+
+            async function askAI(userText) {
+                if (aiBroken) return null;
+                const item = { role: 'user', content: userText };
+                aiHistory.push(item);
+
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 15000);
+
+                try {
+                    const res = await fetch(AI_ENDPOINT, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': 'Bearer ' + AI_TOKEN
+                        },
+                        body: JSON.stringify({ messages: aiHistory.slice(-10) }),
+                        signal: ctrl.signal
+                    });
+                    clearTimeout(timer);
+
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const data = await res.json();
+                    const reply = (data.reply || '').trim();
+                    if (!reply) throw new Error('empty');
+
+                    aiHistory.push({ role: 'assistant', content: reply });
+                    return reply;
+                } catch (e) {
+                    clearTimeout(timer);
+                    aiHistory.pop();     // 回滚这次输入，保持上下文干净
+                    console.warn('AI 调用失败，改用本地知识库：', e);
+                    return null;
+                }
+            }
+
+            async function botReply(userText) {
                 typingEl.classList.add('show');
                 messagesEl.scrollTop = messagesEl.scrollHeight;
+
+                const aiReply = await askAI(userText);
+                if (aiReply !== null) {
+                    typingEl.classList.remove('show');
+                    addMessage(aiReply, 'bot');
+                    return;
+                }
+
+                // 兜底：本地知识库
                 const delay = 600 + Math.min(userText.length * 40, 800) + Math.random() * 400;
                 setTimeout(function() {
                     typingEl.classList.remove('show');
